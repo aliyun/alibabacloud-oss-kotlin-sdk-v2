@@ -1,0 +1,6 @@
+{
+  "modelVersion": "5.0.1",
+  "description": "Harmony page that calls the Kotlin OSS library through N-API.",
+  "dependencies": {},
+  "devDependencies": {}
+}

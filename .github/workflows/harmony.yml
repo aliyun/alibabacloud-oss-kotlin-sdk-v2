@@ -1,0 +1,87 @@
+name: Harmony
+
+on:
+  push:
+    branches:
+      - main
+      - 'dev-*'
+  pull_request:
+    branches:
+      - main
+      - 'dev-*'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  harmony:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install HarmonyOS command line tools
+        uses: ErBWs/setup-ohos@v2
+        with:
+          version: 26.0.0.821
+          cache: true
+
+      - name: Point hvigor at the command line tools
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = $env:HOS_SDK_HOME
+          if (-not $sdk) { throw 'HOS_SDK_HOME was not set by setup-ohos' }
+          $node = Join-Path (Split-Path $sdk) 'tool\node'
+          if (-not (Test-Path -LiteralPath (Join-Path $node 'node.exe'))) { throw "HarmonyOS node missing: $node" }
+          [System.IO.File]::AppendAllText($env:GITHUB_ENV, "DEVECO_SDK_HOME=$sdk$([Environment]::NewLine)")
+          [System.IO.File]::AppendAllText($env:GITHUB_ENV, "NODE_HOME=$node$([Environment]::NewLine)")
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Link liboss.so
+        working-directory: ohos
+        run: ..\gradlew.bat linkDebugSharedOhosArm64 --no-daemon
+
+      - name: Stage native libraries
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = Join-Path $env:GITHUB_WORKSPACE 'ohos\sample\entry\libs\arm64-v8a'
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'ohos\build\bin\ohosArm64\debugShared\liboss.so') (Join-Path $dest 'liboss.so')
+          $cxx = Join-Path $env:HOS_SDK_HOME 'default\openharmony\native\llvm\lib\aarch64-linux-ohos\libc++_shared.so'
+          if (-not (Test-Path -LiteralPath $cxx)) { throw "libc++_shared.so missing: $cxx" }
+          Copy-Item $cxx (Join-Path $dest 'libc++_shared.so')
+
+      - name: Install ohpm dependencies
+        working-directory: ohos/sample
+        shell: cmd
+        run: |
+          call ohpm config set registry https://ohpm.openharmony.cn/ohpm/
+          call ohpm config set strict_ssl false
+          call ohpm install --all
+          cd entry
+          call ohpm install
+
+      - name: Build the sample
+        working-directory: ohos/sample
+        shell: cmd
+        run: hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
+
+      - name: Assert the unsigned hap
+        shell: cmd
+        run: if not exist ohos\sample\entry\build\default\outputs\default\entry-default-unsigned.hap exit /b 1
