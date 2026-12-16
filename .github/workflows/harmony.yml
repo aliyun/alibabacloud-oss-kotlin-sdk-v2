@@ -32,39 +32,50 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Provide sha256sum for the HarmonyOS installer
-        shell: bash
-        run: |
-          set -eu
-          command -v gh
-          command -v unzip
-          command -v jq
-          if command -v sha256sum >/dev/null 2>&1; then
-            echo "sha256sum: $(command -v sha256sum)"
-            exit 0
-          fi
-          bindir="$RUNNER_TEMP/bin"
-          mkdir -p "$bindir"
-          cp "$GITHUB_WORKSPACE/.github/scripts/sha256sum" "$bindir/sha256sum"
-          chmod +x "$bindir/sha256sum"
-          cygpath -w "$bindir" >> "$GITHUB_PATH"
+      - name: Cache HarmonyOS command line tools
+        uses: actions/cache@v4
+        with:
+          path: ~/ohos-sdk
+          key: ohos-sdk-windows-amd64-26.0.0.821
 
       - name: Install HarmonyOS command line tools
-        uses: ErBWs/setup-ohos@v2
-        with:
-          version: 26.0.0.821
-          cache: true
-
-      - name: Point hvigor at the command line tools
         shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $sdk = $env:HOS_SDK_HOME
-          if (-not $sdk) { throw 'HOS_SDK_HOME was not set by setup-ohos' }
-          $node = Join-Path (Split-Path $sdk) 'tool\node'
+          $work = Join-Path $env:USERPROFILE 'ohos-sdk'
+          $tools = Join-Path $work 'command-line-tools'
+          $ohpm = Join-Path $tools 'bin\ohpm.bat'
+          if (-not (Test-Path -LiteralPath $ohpm)) {
+            New-Item -ItemType Directory -Force -Path $work | Out-Null
+            gh release download 26.0.0.821 -R ErBWs/ohos-sdk -p 'ohos-sdk-windows-amd64.zip.*' -D $work
+            $zip = Join-Path $work 'ohos-sdk-windows-amd64.zip'
+            $output = [System.IO.File]::Create($zip)
+            try {
+              foreach ($part in @("$zip.aa", "$zip.ab")) {
+                $partStream = [System.IO.File]::OpenRead($part)
+                try { $partStream.CopyTo($output) } finally { $partStream.Dispose() }
+              }
+            } finally {
+              $output.Dispose()
+            }
+            $expected = ((Get-Content -Raw "$zip.sha256").Trim() -split '\s+')[0].ToLower()
+            $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne $expected) { throw "HarmonyOS SDK checksum failed" }
+            tar -xf $zip -C $work
+          }
+          $sdk = Join-Path $tools 'sdk'
+          $node = Join-Path $tools 'tool\node'
           if (-not (Test-Path -LiteralPath (Join-Path $node 'node.exe'))) { throw "HarmonyOS node missing: $node" }
-          [System.IO.File]::AppendAllText($env:GITHUB_ENV, "DEVECO_SDK_HOME=$sdk$([Environment]::NewLine)")
-          [System.IO.File]::AppendAllText($env:GITHUB_ENV, "NODE_HOME=$node$([Environment]::NewLine)")
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $tools 'bin')
+          Add-Content -Path $env:GITHUB_PATH -Value $node
+          @(
+            "HOS_SDK_HOME=$sdk"
+            "DEVECO_SDK_HOME=$sdk"
+            "NODE_HOME=$node"
+            "OHOS_NDK_HOME=$(Join-Path $sdk 'default\openharmony')"
+          ) | Add-Content -Path $env:GITHUB_ENV
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
