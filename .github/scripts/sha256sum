@@ -1,0 +1,22 @@
+#!/bin/bash
+# setup-ohos calls `sha256sum -c` from Git Bash. windows-latest does not ship that command.
+set -eu
+if [ "${1:-}" != "-c" ] || [ -z "${2:-}" ]; then
+  echo "usage: sha256sum -c FILE" >&2
+  exit 1
+fi
+while read -r expected name; do
+  expected="${expected//$'\r'/}"
+  name="${name//$'\r'/}"
+  name="${name#\*}"
+  [ -n "$expected" ] || continue
+  actual="$(powershell.exe -NoProfile -Command "(Get-FileHash -LiteralPath '$name' -Algorithm SHA256).Hash.ToLower()")"
+  actual="$(printf '%s' "$actual" | tr -d '[:space:]')"
+  if [ "$actual" != "$expected" ]; then
+    echo "$name: FAILED"
+    echo "expected $expected"
+    echo "actual   $actual"
+    exit 1
+  fi
+  echo "$name: OK"
+done < "$2"

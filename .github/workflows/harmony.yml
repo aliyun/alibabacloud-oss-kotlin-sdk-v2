@@ -32,6 +32,23 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Provide sha256sum for the HarmonyOS installer
+        shell: bash
+        run: |
+          set -eu
+          command -v gh
+          command -v unzip
+          command -v jq
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "sha256sum: $(command -v sha256sum)"
+            exit 0
+          fi
+          bindir="$RUNNER_TEMP/bin"
+          mkdir -p "$bindir"
+          cp "$GITHUB_WORKSPACE/.github/scripts/sha256sum" "$bindir/sha256sum"
+          chmod +x "$bindir/sha256sum"
+          cygpath -w "$bindir" >> "$GITHUB_PATH"
+
       - name: Install HarmonyOS command line tools
         uses: ErBWs/setup-ohos@v2
         with:
