@@ -1,0 +1,7 @@
+{
+  "string": [
+    { "name": "module_desc", "value": "Kotlin OSS N-API page" },
+    { "name": "EntryAbility_desc", "value": "Calls liboss.so" },
+    { "name": "EntryAbility_label", "value": "OSS Kotlin" }
+  ]
+}

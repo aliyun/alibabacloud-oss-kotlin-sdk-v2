@@ -1,0 +1,115 @@
+name: Harmony
+
+on:
+  push:
+    branches:
+      - main
+      - 'dev-*'
+  pull_request:
+    branches:
+      - main
+      - 'dev-*'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  harmony:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Cache HarmonyOS command line tools
+        uses: actions/cache@v4
+        with:
+          path: ~/ohos-sdk
+          key: ohos-sdk-windows-amd64-26.0.0.821
+
+      - name: Install HarmonyOS command line tools
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:USERPROFILE 'ohos-sdk'
+          $tools = Join-Path $work 'command-line-tools'
+          $ohpm = Join-Path $tools 'bin\ohpm.bat'
+          if (-not (Test-Path -LiteralPath $ohpm)) {
+            New-Item -ItemType Directory -Force -Path $work | Out-Null
+            gh release download 26.0.0.821 -R ErBWs/ohos-sdk -p 'ohos-sdk-windows-amd64.zip.*' -D $work
+            $zip = Join-Path $work 'ohos-sdk-windows-amd64.zip'
+            $output = [System.IO.File]::Create($zip)
+            try {
+              foreach ($part in @("$zip.aa", "$zip.ab")) {
+                $partStream = [System.IO.File]::OpenRead($part)
+                try { $partStream.CopyTo($output) } finally { $partStream.Dispose() }
+              }
+            } finally {
+              $output.Dispose()
+            }
+            $expected = ((Get-Content -Raw "$zip.sha256").Trim() -split '\s+')[0].ToLower()
+            $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne $expected) { throw "HarmonyOS SDK checksum failed" }
+            tar -xf $zip -C $work
+          }
+          $sdk = Join-Path $tools 'sdk'
+          $node = Join-Path $tools 'tool\node'
+          if (-not (Test-Path -LiteralPath (Join-Path $node 'node.exe'))) { throw "HarmonyOS node missing: $node" }
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $tools 'bin')
+          Add-Content -Path $env:GITHUB_PATH -Value $node
+          @(
+            "HOS_SDK_HOME=$sdk"
+            "DEVECO_SDK_HOME=$sdk"
+            "NODE_HOME=$node"
+            "OHOS_NDK_HOME=$(Join-Path $sdk 'default\openharmony')"
+          ) | Add-Content -Path $env:GITHUB_ENV
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Link liboss.so
+        working-directory: ohos
+        run: ..\gradlew.bat linkDebugSharedOhosArm64 --no-daemon
+
+      - name: Stage native libraries
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = Join-Path $env:GITHUB_WORKSPACE 'ohos\sample\entry\libs\arm64-v8a'
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'ohos\build\bin\ohosArm64\debugShared\liboss.so') (Join-Path $dest 'liboss.so')
+          $cxx = Join-Path $env:HOS_SDK_HOME 'default\openharmony\native\llvm\lib\aarch64-linux-ohos\libc++_shared.so'
+          if (-not (Test-Path -LiteralPath $cxx)) { throw "libc++_shared.so missing: $cxx" }
+          Copy-Item $cxx (Join-Path $dest 'libc++_shared.so')
+
+      - name: Install ohpm dependencies
+        working-directory: ohos/sample
+        shell: cmd
+        run: |
+          call ohpm config set registry https://ohpm.openharmony.cn/ohpm/
+          call ohpm config set strict_ssl false
+          call ohpm install --all
+          cd entry
+          call ohpm install
+
+      - name: Build the sample
+        working-directory: ohos/sample
+        shell: cmd
+        run: hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
+
+      - name: Assert the unsigned hap
+        shell: cmd
+        run: if not exist ohos\sample\entry\build\default\outputs\default\entry-default-unsigned.hap exit /b 1
